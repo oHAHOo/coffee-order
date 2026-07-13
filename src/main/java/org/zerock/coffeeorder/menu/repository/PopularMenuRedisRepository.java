@@ -15,7 +15,7 @@ import org.springframework.stereotype.Repository;
 import lombok.RequiredArgsConstructor;
 
 /**
- * 인기 메뉴 랭킹용 Redis Sorted Set(popular:menu:{yyyyMMdd}) 접근 전용 리포지토리(docs/ERD.md 3.8절).
+ * 인기 메뉴 랭킹용 Redis Sorted Set(popular:menu:{yyyyMMdd}) 접근 전용 리포지토리.
  */
 @Repository
 @RequiredArgsConstructor

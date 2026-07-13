@@ -1,136 +1,56 @@
 package org.zerock.coffeeorder.order.service;
 
-import java.time.LocalDate;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.concurrent.TimeUnit;
 
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.zerock.coffeeorder.common.exception.CustomException;
 import org.zerock.coffeeorder.common.exception.ErrorCode;
-import org.zerock.coffeeorder.member.entity.Member;
-import org.zerock.coffeeorder.member.service.MemberService;
-import org.zerock.coffeeorder.menu.entity.Menu;
-import org.zerock.coffeeorder.menu.repository.MenuRepository;
-import org.zerock.coffeeorder.menu.repository.PopularMenuRedisRepository;
-import org.zerock.coffeeorder.order.dto.OrderItemRequest;
-import org.zerock.coffeeorder.order.dto.OrderItemResponse;
 import org.zerock.coffeeorder.order.dto.OrderRequest;
 import org.zerock.coffeeorder.order.dto.OrderResponse;
-import org.zerock.coffeeorder.order.entity.Order;
-import org.zerock.coffeeorder.order.entity.OrderItem;
-import org.zerock.coffeeorder.order.repository.OrderRepository;
-import org.zerock.coffeeorder.point.service.PointService;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 
 /**
- * 예외적으로 member.service, menu.repository, point.service를 함께 호출해
- * 메뉴 확인 -> 포인트 차감 -> 주문 저장을 하나의 트랜잭션으로 묶는다(docs/CLAUDE.md 4절 규칙 4).
+ * 결제(포인트 차감) 동시성 제어를 위한 Redis 분산락 오케스트레이션만 담당한다.
+ * 실제 DB 트랜잭션(메뉴 확인 -> 포인트 차감 -> 주문 저장)은 OrderTransactionService가
+ * 별도 빈으로 처리한다.
  */
 @Service
 @RequiredArgsConstructor
-@Slf4j
 public class OrderService {
 
-    private final MemberService memberService;
-    private final MenuRepository menuRepository;
-    private final PointService pointService;
-    private final OrderRepository orderRepository;
-	private final PopularMenuRedisRepository popularMenuRedisRepository;
+    private static final long LOCK_WAIT_SECONDS = 3;
 
-    @Transactional
+    private final RedissonClient redissonClient;
+    private final OrderTransactionService orderTransactionService;
+
     public OrderResponse placeOrder(OrderRequest request) {
-        Member member = memberService.findByIdOrThrow(request.memberId());
-        List<NormalizedOrderItem> items = validateAndNormalizeItems(request.items());
+        RLock lock = redissonClient.getLock("lock:point:" + request.memberId());
 
-        int totalPrice = 0;
-        List<MenuLine> lines = new ArrayList<>();
-        for (NormalizedOrderItem item : items) {
-            Menu menu = menuRepository.findById(item.menuId())
-                    .orElseThrow(() -> new CustomException(ErrorCode.MENU_NOT_FOUND));
-            if (!menu.isOnSale()) {
-                throw new CustomException(ErrorCode.MENU_SOLD_OUT);
+        boolean acquired;
+        try {
+            acquired = lock.tryLock(LOCK_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CustomException(ErrorCode.CONCURRENT_REQUEST);
+        }
+
+        if (!acquired) {
+            // DB에 전혀 접근하지 않고 즉시 반환
+            throw new CustomException(ErrorCode.CONCURRENT_REQUEST);
+        }
+
+        try {
+            return orderTransactionService.placeOrder(request);
+        } finally {
+            // 커밋이 끝난 뒤에 락을 풀어야 "락은 풀렸는데 아직 커밋 전"인 찰나에
+            // 다른 요청이 옛날 잔액을 보는 일을 막을 수 있다.
+            if (lock.isHeldByCurrentThread()) {
+                lock.unlock();
             }
-            totalPrice += menu.getPrice() * item.quantity();
-            lines.add(new MenuLine(menu, item.quantity()));
         }
-
-        long balanceAfter = pointService.deductForOrder(member, totalPrice);
-
-        Order order = new Order(member, totalPrice);
-        List<OrderItemResponse> itemResponses = new ArrayList<>();
-        for (MenuLine line : lines) {
-            order.addOrderItem(new OrderItem(line.menu(), line.quantity()));
-            itemResponses.add(new OrderItemResponse(line.menu().getId(), line.menu().getName(),
-                    line.menu().getPrice(), line.quantity()));
-        }
-        orderRepository.save(order);
-		registerPopularMenuUpdate(lines);
-
-        return new OrderResponse(order.getId(), order.getStatus().name(), order.getTotalPrice(),
-                balanceAfter, order.getOrderedAt(), itemResponses);
     }
-
-    private List<NormalizedOrderItem> validateAndNormalizeItems(List<OrderItemRequest> items) {
-        if (items == null || items.isEmpty()) {
-            throw new CustomException(ErrorCode.INVALID_REQUEST);
-        }
-        return items.stream()
-                .map(item -> {
-                    if (item.menuId() == null) {
-                        throw new CustomException(ErrorCode.INVALID_REQUEST);
-                    }
-                    int quantity = item.quantity() == null ? 1 : item.quantity();
-                    if (quantity < 1) {
-                        throw new CustomException(ErrorCode.INVALID_REQUEST);
-                    }
-                    return new NormalizedOrderItem(item.menuId(), quantity);
-                })
-                .toList();
-    }
-
-    private record MenuLine(Menu menu, int quantity) {
-    }
-
-	/**
-	 * 인기 메뉴 Redis ZSET(popular:menu:{yyyyMMdd}) 갱신을 예약한다.
-	 *
-	 * 여기서 popularMenuRedisRepository.incrementScore(...)를 바로 호출하지 않는 이유:
-	 * placeOrder()는 @Transactional 메서드라서, orderRepository.save() 직후 곧바로 Redis를
-	 * 갱신하면 그 뒤 다른 이유로 트랜잭션이 롤백될 때 "주문은 취소됐는데 인기 메뉴 카운트는
-	 * 이미 올라간" 정합성 문제가 생긴다. 그래서 TransactionSynchronization을 등록해두고,
-	 * 실제 갱신(afterCommit)은 DB 커밋이 확정된 뒤로 미룬다
-	 * (docs/ERD.md 3.8절 "결제 트랜잭션 커밋 직후" 요구사항과 일치).
-	 *
-	 * Redis 갱신 자체는 결제 성공 여부와 완전히 분리된 best-effort 작업이므로, 실패해도
-	 * 로그만 남기고 이미 커밋된 주문에는 영향을 주지 않는다(docs/ERD.md 3.8절 정합성 정책).
-	 *
-	 * @param lines 이번 주문에 담긴 (메뉴, 수량) 목록. placeOrder()에서 메뉴 조회·품절
-	 *              검증까지 끝낸 상태이므로 여기서는 그대로 신뢰하고 사용한다.
-	 */
-	private void registerPopularMenuUpdate(List<MenuLine> lines) {
-		// 트랜잭션이 없는 상태(예: 트랜잭션 없이 이 메서드를 직접 호출하는 테스트 코드)에서
-		// registerSynchronization()을 부르면 IllegalStateException이 터지므로 방어한다.
-		if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-			return;
-		}
-		TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-			@Override
-			public void afterCommit() {
-				LocalDate today = LocalDate.now();
-				for (MenuLine line : lines) {
-					try {
-						popularMenuRedisRepository.incrementScore(today, line.menu().getId(), line.quantity());
-					} catch (Exception e) {
-						log.warn("Redis 카운터 갱신 실패: menuId={}", line.menu().getId(), e);
-					}
-				}
-			}
-		});
-	}
 }
