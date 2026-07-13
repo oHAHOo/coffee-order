@@ -1,17 +1,21 @@
 package org.zerock.coffeeorder.order.service;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.zerock.coffeeorder.common.exception.CustomException;
 import org.zerock.coffeeorder.common.exception.ErrorCode;
 import org.zerock.coffeeorder.member.entity.Member;
 import org.zerock.coffeeorder.member.service.MemberService;
 import org.zerock.coffeeorder.menu.entity.Menu;
 import org.zerock.coffeeorder.menu.repository.MenuRepository;
+import org.zerock.coffeeorder.menu.repository.PopularMenuRedisRepository;
 import org.zerock.coffeeorder.order.dto.OrderItemRequest;
 import org.zerock.coffeeorder.order.dto.OrderItemResponse;
 import org.zerock.coffeeorder.order.dto.OrderRequest;
@@ -22,19 +26,22 @@ import org.zerock.coffeeorder.order.repository.OrderRepository;
 import org.zerock.coffeeorder.point.service.PointService;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 예외적으로 member.service, menu.repository, point.service를 함께 호출해
- * 메뉴 확인 -> 포인트 차감 -> 주문 저장을 하나의 트랜잭션으로 묶는다(docs/CLAUDE.md 7절 규칙 4).
+ * 메뉴 확인 -> 포인트 차감 -> 주문 저장을 하나의 트랜잭션으로 묶는다(docs/CLAUDE.md 4절 규칙 4).
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class OrderService {
 
     private final MemberService memberService;
     private final MenuRepository menuRepository;
     private final PointService pointService;
     private final OrderRepository orderRepository;
+	private final PopularMenuRedisRepository popularMenuRedisRepository;
 
     @Transactional
     public OrderResponse placeOrder(OrderRequest request) {
@@ -63,6 +70,7 @@ public class OrderService {
                     line.menu().getPrice(), line.quantity()));
         }
         orderRepository.save(order);
+		registerPopularMenuUpdate(lines);
 
         return new OrderResponse(order.getId(), order.getStatus().name(), order.getTotalPrice(),
                 balanceAfter, order.getOrderedAt(), itemResponses);
@@ -88,4 +96,41 @@ public class OrderService {
 
     private record MenuLine(Menu menu, int quantity) {
     }
+
+	/**
+	 * 인기 메뉴 Redis ZSET(popular:menu:{yyyyMMdd}) 갱신을 예약한다.
+	 *
+	 * 여기서 popularMenuRedisRepository.incrementScore(...)를 바로 호출하지 않는 이유:
+	 * placeOrder()는 @Transactional 메서드라서, orderRepository.save() 직후 곧바로 Redis를
+	 * 갱신하면 그 뒤 다른 이유로 트랜잭션이 롤백될 때 "주문은 취소됐는데 인기 메뉴 카운트는
+	 * 이미 올라간" 정합성 문제가 생긴다. 그래서 TransactionSynchronization을 등록해두고,
+	 * 실제 갱신(afterCommit)은 DB 커밋이 확정된 뒤로 미룬다
+	 * (docs/ERD.md 3.8절 "결제 트랜잭션 커밋 직후" 요구사항과 일치).
+	 *
+	 * Redis 갱신 자체는 결제 성공 여부와 완전히 분리된 best-effort 작업이므로, 실패해도
+	 * 로그만 남기고 이미 커밋된 주문에는 영향을 주지 않는다(docs/ERD.md 3.8절 정합성 정책).
+	 *
+	 * @param lines 이번 주문에 담긴 (메뉴, 수량) 목록. placeOrder()에서 메뉴 조회·품절
+	 *              검증까지 끝낸 상태이므로 여기서는 그대로 신뢰하고 사용한다.
+	 */
+	private void registerPopularMenuUpdate(List<MenuLine> lines) {
+		// 트랜잭션이 없는 상태(예: 트랜잭션 없이 이 메서드를 직접 호출하는 테스트 코드)에서
+		// registerSynchronization()을 부르면 IllegalStateException이 터지므로 방어한다.
+		if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+			return;
+		}
+		TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+			@Override
+			public void afterCommit() {
+				LocalDate today = LocalDate.now();
+				for (MenuLine line : lines) {
+					try {
+						popularMenuRedisRepository.incrementScore(today, line.menu().getId(), line.quantity());
+					} catch (Exception e) {
+						log.warn("Redis 카운터 갱신 실패: menuId={}", line.menu().getId(), e);
+					}
+				}
+			}
+		});
+	}
 }

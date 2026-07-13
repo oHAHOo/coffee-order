@@ -10,4 +10,6 @@ import org.zerock.coffeeorder.menu.entity.MenuStatus;
 public interface MenuRepository extends JpaRepository<Menu, Long> {
 
     List<Menu> findAllByStatus(MenuStatus status);
+
+    List<Menu> findAllByIdIn(List<Long> ids);
 }

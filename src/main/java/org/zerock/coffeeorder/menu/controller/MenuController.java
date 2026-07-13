@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import org.zerock.coffeeorder.common.response.ApiResponse;
 import org.zerock.coffeeorder.menu.dto.MenuResponse;
+import org.zerock.coffeeorder.menu.dto.PopularMenuResponse;
 import org.zerock.coffeeorder.menu.service.MenuService;
 
 import lombok.RequiredArgsConstructor;
@@ -23,4 +24,9 @@ public class MenuController {
     public ApiResponse<List<MenuResponse>> getMenus() {
         return ApiResponse.success(menuService.getOnSaleMenus());
     }
+
+	@GetMapping("/popular")
+	public ApiResponse<List<PopularMenuResponse>> getPopularMenus() {
+		return ApiResponse.success(menuService.getPopularMenus());
+	}
 }
