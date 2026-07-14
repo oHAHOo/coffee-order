@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import org.zerock.coffeeorder.common.response.ApiResponse;
@@ -21,8 +22,10 @@ public class MenuController {
     private final MenuService menuService;
 
     @GetMapping
-    public ApiResponse<List<MenuResponse>> getMenus() {
-        return ApiResponse.success(menuService.getOnSaleMenus());
+    public ApiResponse<List<MenuResponse>> getMenus(
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return ApiResponse.success(menuService.getOnSaleMenus(page, size));
     }
 
 	@GetMapping("/popular")
