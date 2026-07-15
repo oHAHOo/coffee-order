@@ -5,6 +5,7 @@ import java.util.Map;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.beans.factory.annotation.Value;
@@ -17,6 +18,9 @@ import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
+import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
+import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.util.backoff.FixedBackOff;
 
 @Configuration
 @EnableKafka
@@ -71,10 +75,23 @@ public class KafkaConfig {
 		return new DefaultKafkaConsumerFactory<>(props);
 	}
 
+	// 리스너 처리 중 예외가 나면 1초 간격으로 2번 재시도하고, 그래도 실패하면
+	// "{원본토픽}.DLT"로 옮긴다. 리스너 메서드가 예외를 던지지 않고 자체적으로
+	// try-catch하면 이 핸들러는 아예 호출되지 않는다.
 	@Bean
-	public ConcurrentKafkaListenerContainerFactory<String, String> stringConcurrentKafkaListenerContainerFactory() {
+	public DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, String> stringKafkaTemplate) {
+		DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(stringKafkaTemplate,
+				(record, ex) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
+		FixedBackOff backOff = new FixedBackOff(1000L, 2L);
+		return new DefaultErrorHandler(recoverer, backOff);
+	}
+
+	@Bean
+	public ConcurrentKafkaListenerContainerFactory<String, String> stringConcurrentKafkaListenerContainerFactory(
+			DefaultErrorHandler kafkaErrorHandler) {
 		ConcurrentKafkaListenerContainerFactory<String, String> factory = new ConcurrentKafkaListenerContainerFactory<>();
 		factory.setConsumerFactory(stringConsumerFactory());
+		factory.setCommonErrorHandler(kafkaErrorHandler);
 		return factory;
 	}
 }
