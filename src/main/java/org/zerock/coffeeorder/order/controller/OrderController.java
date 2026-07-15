@@ -12,6 +12,7 @@ import org.zerock.coffeeorder.order.dto.OrderRequest;
 import org.zerock.coffeeorder.order.dto.OrderResponse;
 import org.zerock.coffeeorder.order.service.OrderService;
 
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 
 @RestController
@@ -23,7 +24,7 @@ public class OrderController {
 
     @ResponseStatus(HttpStatus.CREATED)
     @PostMapping
-    public ApiResponse<OrderResponse> placeOrder(@RequestBody OrderRequest request) {
+    public ApiResponse<OrderResponse> placeOrder(@Valid @RequestBody OrderRequest request) {
         return ApiResponse.success(orderService.placeOrder(request));
     }
 }
