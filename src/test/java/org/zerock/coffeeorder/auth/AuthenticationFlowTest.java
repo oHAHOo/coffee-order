@@ -1,11 +1,22 @@
 package org.zerock.coffeeorder.auth;
 
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -52,6 +63,46 @@ class AuthenticationFlowTest {
                         .content(signupBody))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DUPLICATE_EMAIL"));
+    }
+
+    @Test
+    void 동시에_같은_이메일로_여러_번_가입해도_한_번만_성공하고_나머지는_409로_거절된다() throws Exception {
+        int threadCount = 20;
+        String email = uniqueEmail();
+        String signupBody = objectMapper.writeValueAsString(new SignupPayload("테스터", email, PASSWORD));
+
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch readyLatch = new CountDownLatch(threadCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+
+        List<Callable<Integer>> tasks = IntStream.range(0, threadCount)
+                .<Callable<Integer>>mapToObj(i -> () -> {
+                    readyLatch.countDown();
+                    startLatch.await();
+                    return mockMvc.perform(post("/api/auth/signup")
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(signupBody))
+                            .andReturn().getResponse().getStatus();
+                })
+                .collect(Collectors.toList());
+
+        List<Future<Integer>> futures = tasks.stream().map(executor::submit).collect(Collectors.toList());
+        readyLatch.await(); // 모든 스레드가 대기 상태가 될 때까지 기다렸다가
+        startLatch.countDown(); // 한 번에 동시에 출발시킨다.
+
+        List<Integer> statuses = new ArrayList<>();
+        for (Future<Integer> future : futures) {
+            statuses.add(future.get(10, TimeUnit.SECONDS));
+        }
+        executor.shutdown();
+
+        long successCount = statuses.stream().filter(status -> status == 201).count();
+        long conflictCount = statuses.stream().filter(status -> status == 409).count();
+        long otherCount = statuses.size() - successCount - conflictCount;
+
+        assertEquals(1, successCount, "동시 가입 요청 중 정확히 1건만 성공해야 한다.");
+        assertEquals(threadCount - 1, conflictCount, "나머지는 모두 409 DUPLICATE_EMAIL로 거절되어야 한다.");
+        assertEquals(0, otherCount, "500 등 예기치 못한 상태 코드가 없어야 한다. statuses=" + statuses);
     }
 
     @Test
