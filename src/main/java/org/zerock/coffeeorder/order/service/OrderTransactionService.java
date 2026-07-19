@@ -49,7 +49,7 @@ class OrderTransactionService {
 		Member member = memberService.findByIdOrThrow(request.memberId());
 		List<NormalizedOrderItem> items = validateAndNormalizeItems(request.items());
 
-		int totalPrice = 0;
+		long totalPriceLong = 0;
 		List<MenuLine> lines = new ArrayList<>();
 		for (NormalizedOrderItem item : items) {
 			Menu menu = menuRepository.findById(item.menuId())
@@ -57,9 +57,13 @@ class OrderTransactionService {
 			if (!menu.isOnSale()) {
 				throw new CustomException(ErrorCode.MENU_SOLD_OUT);
 			}
-			totalPrice += menu.getPrice() * item.quantity();
+			totalPriceLong += (long) menu.getPrice() * item.quantity();
 			lines.add(new MenuLine(menu, item.quantity()));
 		}
+		if (totalPriceLong > Integer.MAX_VALUE) {
+			throw new CustomException(ErrorCode.INVALID_REQUEST);
+		}
+		int totalPrice = (int) totalPriceLong;
 
 		long balanceAfter = pointService.deductForOrder(member, totalPrice);
 
