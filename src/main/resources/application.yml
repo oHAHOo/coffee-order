@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: coffee-order
+
+  profiles:
+    active: local
+
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  jpa:
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+
+  kafka:
+    bootstrap-servers: localhost:9092,localhost:9093,localhost:9094
+
+mock:
+  order-collector:
+    url: http://localhost:8080/mock/order-events
