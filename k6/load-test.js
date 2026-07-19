@@ -7,12 +7,12 @@
 //
 // 전제:
 //   - 애플리케이션이 로컬(기본 8080)에서 기동 중이고 MySQL/Redis/Kafka가 떠 있어야 함
-//   - data.sql 시드 기준 memberId=1,2 / 판매중 menuId=1,2,3,4 사용
-//   - 시드 회원이 2명뿐이라 orders 시나리오는 memberId당 Redis 락(lock:point:{memberId})
-//     경합이 커서 409 CONCURRENT_REQUEST 비율이 자연스럽게 높게 나온다. 이는 버그가 아니라
-//     설계된 동작이다. 회원 수를 늘려 락 경합을 줄이고
-//     "순수 DB 쓰기 처리량"에 더 집중하고 싶다면 data.sql에 회원을 추가하고
-//     MEMBER_IDS 환경변수로 넘기면 된다.
+//   - data.sql 시드 기준 이메일 hong@test.com/kim@test.com(비밀번호 모두 password1!), 판매중 menuId=1,2,3,4 사용
+//   - 포인트 충전/주문은 인증이 필요하므로, setup()에서 EMAILS 각각으로 로그인해 얻은
+//     accessToken을 VU들이 나눠 쓴다. 시드 회원이 2명뿐이라 orders 시나리오는 로그인 계정당
+//     Redis 락(lock:point:{memberId}) 경합이 커서 409 CONCURRENT_REQUEST 비율이 자연스럽게
+//     높게 나온다. 이는 버그가 아니라 설계된 동작이다. 락 경합을 줄이고 "순수 DB 쓰기 처리량"에
+//     더 집중하고 싶다면 data.sql에 회원(+비밀번호)을 추가하고 EMAILS 환경변수로 넘기면 된다.
 
 import http from 'k6/http';
 import { check, sleep } from 'k6';
@@ -21,7 +21,8 @@ const BASE_URL = __ENV.BASE_URL || 'http://host.docker.internal:8080';
 const TARGET_VUS = Number(__ENV.TARGET_VUS || 10);
 const DURATION = __ENV.DURATION || '30s';
 
-const MEMBER_IDS = (__ENV.MEMBER_IDS || '1,2').split(',').map(Number);
+const EMAILS = (__ENV.EMAILS || 'hong@test.com,kim@test.com').split(',');
+const PASSWORD = __ENV.PASSWORD || 'password1!';
 
 function randomItem(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
@@ -90,6 +91,23 @@ export const options = {
 // 왜곡되지 않는다. charge/menus는 2xx만 성공으로 본다.
 http.setResponseCallback(http.expectedStatuses(200, 201, 402, 409));
 
+// EMAILS 각각으로 로그인해 accessToken 목록을 만든다. 모든 시나리오가 공유하는 setup()이라,
+// 인증이 필요 없는 browseMenus/viewPopular도 같은 data 객체를 받지만 사용하지 않는다.
+export function setup() {
+  const tokens = EMAILS.map((email) => {
+    const res = http.post(
+      `${BASE_URL}/api/auth/login`,
+      JSON.stringify({ email, password: PASSWORD }),
+      { headers: { 'Content-Type': 'application/json' } },
+    );
+    if (res.status !== 200) {
+      throw new Error(`로그인 실패(${email}): ${res.status} ${res.body}`);
+    }
+    return res.json('data.accessToken');
+  });
+  return { tokens };
+}
+
 export function browseMenus() {
   const page = randomIntBetween(0, 2);
   const res = http.get(`${BASE_URL}/api/menus?page=${page}&size=20`);
@@ -103,25 +121,25 @@ export function viewPopular() {
   sleep(randomIntBetween(1, 3));
 }
 
-export function chargePoints() {
-  const memberId = randomItem(MEMBER_IDS);
+export function chargePoints(data) {
+  const token = randomItem(data.tokens);
   const amount = randomIntBetween(1000, 20000);
   const res = http.post(
     `${BASE_URL}/api/points/charge`,
-    JSON.stringify({ memberId, amount }),
-    { headers: { 'Content-Type': 'application/json' } },
+    JSON.stringify({ amount }),
+    { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` } },
   );
   check(res, { 'charge 200': (r) => r.status === 200 });
   sleep(randomIntBetween(1, 3));
 }
 
-export function placeOrders() {
-  const memberId = randomItem(MEMBER_IDS);
+export function placeOrders(data) {
+  const token = randomItem(data.tokens);
   const menuId = randomItem(ON_SALE_MENU_IDS);
   const res = http.post(
     `${BASE_URL}/api/orders`,
-    JSON.stringify({ memberId, items: [{ menuId, quantity: 1 }] }),
-    { headers: { 'Content-Type': 'application/json' } },
+    JSON.stringify({ items: [{ menuId, quantity: 1 }] }),
+    { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` } },
   );
   check(res, {
     'order 성공(201)': (r) => r.status === 201,

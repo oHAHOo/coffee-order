@@ -14,24 +14,25 @@
 //   위 등식으로 역산한 성공 수가 다르면 → 이중 차감/부분 차감 등 정합성 문제가 있다는 뜻이다.
 //
 // 주의:
-//   이 스크립트가 도는 동안 같은 memberId로 다른 트래픽(load-test.js 등)이 동시에
+//   포인트 충전/주문은 인증이 필요하다. setup()에서 EMAIL/PASSWORD로 한 번만 로그인해
+//   얻은 accessToken을 모든 VU가 나눠 쓴다(같은 회원으로 동시 요청을 재현해야 하므로).
+//   이 스크립트가 도는 동안 같은 계정으로 다른 트래픽(load-test.js 등)이 동시에
 //   돌면 잔액 등식이 깨진다. 반드시 단독으로 실행할 것.
 //
 // 실행 예(Docker, Windows/Mac Docker Desktop 기준 - 앱은 컨테이너가 아니라 호스트에서 떠 있으므로
 // host.docker.internal로 접근):
 //   docker run --rm -i -v %cd%/k6:/scripts grafana/k6 run /scripts/concurrency-test.js
-//   docker run --rm -i -v %cd%/k6:/scripts grafana/k6 run -e MEMBER_ID=2 -e MENU_ID=1 -e CONCURRENCY=30 /scripts/concurrency-test.js
+//   docker run --rm -i -v %cd%/k6:/scripts grafana/k6 run -e EMAIL=kim@test.com -e MENU_ID=1 -e CONCURRENCY=30 /scripts/concurrency-test.js
 
 import http from 'k6/http';
 import { check } from 'k6';
 
 const BASE_URL = __ENV.BASE_URL || 'http://host.docker.internal:8080';
-const MEMBER_ID = Number(__ENV.MEMBER_ID || 1);
+const EMAIL = __ENV.EMAIL || 'hong@test.com';
+const PASSWORD = __ENV.PASSWORD || 'password1!';
 const MENU_ID = Number(__ENV.MENU_ID || 1);
 const CONCURRENCY = Number(__ENV.CONCURRENCY || 20);
 const FINAL_MARK_AMOUNT = 1;
-
-const jsonHeaders = { headers: { 'Content-Type': 'application/json' } };
 
 http.setResponseCallback(http.expectedStatuses(200, 201, 402, 409));
 
@@ -47,7 +48,21 @@ export const options = {
   },
 };
 
+function authHeaders(token) {
+  return { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` } };
+}
+
 export function setup() {
+  const loginRes = http.post(
+    `${BASE_URL}/api/auth/login`,
+    JSON.stringify({ email: EMAIL, password: PASSWORD }),
+    { headers: { 'Content-Type': 'application/json' } },
+  );
+  if (loginRes.status !== 200) {
+    throw new Error(`로그인 실패(${EMAIL}): ${loginRes.status} ${loginRes.body}`);
+  }
+  const token = loginRes.json('data.accessToken');
+
   const menuRes = http.get(`${BASE_URL}/api/menus?page=0&size=100`);
   if (menuRes.status !== 200) {
     throw new Error(`메뉴 목록 조회 실패: ${menuRes.status} ${menuRes.body}`);
@@ -63,8 +78,8 @@ export function setup() {
   const topupAmount = CONCURRENCY * price * 2;
   const topupRes = http.post(
     `${BASE_URL}/api/points/charge`,
-    JSON.stringify({ memberId: MEMBER_ID, amount: topupAmount }),
-    jsonHeaders,
+    JSON.stringify({ amount: topupAmount }),
+    authHeaders(token),
   );
   if (topupRes.status !== 200) {
     throw new Error(`사전 충전 실패: ${topupRes.status} ${topupRes.body}`);
@@ -72,18 +87,18 @@ export function setup() {
   const balanceBeforeBurst = topupRes.json('data.balance');
 
   console.log(
-    `[setup] memberId=${MEMBER_ID} menuId=${MENU_ID} price=${price} ` +
+    `[setup] email=${EMAIL} menuId=${MENU_ID} price=${price} ` +
       `concurrency=${CONCURRENCY} topup=${topupAmount} balanceBeforeBurst=${balanceBeforeBurst}`,
   );
 
-  return { price, balanceBeforeBurst };
+  return { token, price, balanceBeforeBurst };
 }
 
-export function placeOrder() {
+export function placeOrder(data) {
   const res = http.post(
     `${BASE_URL}/api/orders`,
-    JSON.stringify({ memberId: MEMBER_ID, items: [{ menuId: MENU_ID, quantity: 1 }] }),
-    jsonHeaders,
+    JSON.stringify({ items: [{ menuId: MENU_ID, quantity: 1 }] }),
+    authHeaders(data.token),
   );
   check(res, {
     '주문 성공(201)': (r) => r.status === 201,
@@ -101,8 +116,8 @@ export function placeOrder() {
 export function teardown(data) {
   const finalRes = http.post(
     `${BASE_URL}/api/points/charge`,
-    JSON.stringify({ memberId: MEMBER_ID, amount: FINAL_MARK_AMOUNT }),
-    jsonHeaders,
+    JSON.stringify({ amount: FINAL_MARK_AMOUNT }),
+    authHeaders(data.token),
   );
   if (finalRes.status !== 200) {
     throw new Error(`최종 잔액 확인용 충전 실패: ${finalRes.status} ${finalRes.body}`);
