@@ -27,8 +27,8 @@ public class OrderService {
     private final RedissonClient redissonClient;
     private final OrderTransactionService orderTransactionService;
 
-    public OrderResponse placeOrder(OrderRequest request) {
-        RLock lock = redissonClient.getLock("lock:point:" + request.memberId());
+    public OrderResponse placeOrder(Long memberId, OrderRequest request) {
+        RLock lock = redissonClient.getLock("lock:point:" + memberId);
 
         boolean acquired;
         try {
@@ -44,7 +44,7 @@ public class OrderService {
         }
 
         try {
-            return orderTransactionService.placeOrder(request);
+            return orderTransactionService.placeOrder(memberId, request);
         } finally {
             // 커밋이 끝난 뒤에 락을 풀어야 "락은 풀렸는데 아직 커밋 전"인 찰나에
             // 다른 요청이 옛날 잔액을 보는 일을 막을 수 있다.

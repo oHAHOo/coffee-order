@@ -32,8 +32,8 @@ import org.zerock.coffeeorder.point.service.PointService;
 /**
  * 같은 회원이 동시에 여러 번 주문·결제를 요청해도 포인트가 이중 차감되지 않는지 검증한다.
  * 로컬 MySQL/Redis(local 프로필)에 실제로 접속해 동작하므로, 테스트용 DB/Redis가
- * 떠 있는 상태에서만 통과한다. 회원가입 API가 없어 새 회원을 만들 수 없으므로,
- * 이미 존재하는 회원(seed 데이터)의 포인트를 충전해서 사용한다.
+ * 떠 있는 상태에서만 통과한다. OrderService를 HTTP/인증 계층 없이 직접 호출하므로
+ * memberId는 시드 데이터(data.sql)의 기존 회원 것을 그대로 사용한다.
  */
 @SpringBootTest
 @ActiveProfiles("local")
@@ -85,7 +85,7 @@ class OrderConcurrencyTest {
 
     @Test
     void 동시에_여러_번_주문해도_포인트는_한_번만_차감된다() throws InterruptedException {
-        OrderRequest request = new OrderRequest(memberId, List.of(new OrderItemRequest(menuId, quantity)));
+        OrderRequest request = new OrderRequest(List.of(new OrderItemRequest(menuId, quantity)));
 
         ExecutorService executor = Executors.newFixedThreadPool(THREAD_COUNT);
         CountDownLatch readyLatch = new CountDownLatch(THREAD_COUNT);
@@ -99,7 +99,7 @@ class OrderConcurrencyTest {
                 readyLatch.countDown();
                 try {
                     startLatch.await();
-                    orderService.placeOrder(request);
+                    orderService.placeOrder(memberId, request);
                     successCount.incrementAndGet();
                 } catch (CustomException e) {
                     // 포인트 부족(INSUFFICIENT_POINT) 또는 락 획득 실패(CONCURRENT_REQUEST)는

@@ -78,8 +78,8 @@ class PopularMenuConsistencyTest {
 
         pointService.charge(member.getId(), CHARGE_AMOUNT);
         for (int i = 0; i < ORDER_COUNT; i++) {
-            orderService.placeOrder(
-                    new OrderRequest(member.getId(), List.of(new OrderItemRequest(menu.getId(), QUANTITY_PER_ORDER))));
+            orderService.placeOrder(member.getId(),
+                    new OrderRequest(List.of(new OrderItemRequest(menu.getId(), QUANTITY_PER_ORDER))));
         }
         long expectedIncrement = (long) ORDER_COUNT * QUANTITY_PER_ORDER;
 

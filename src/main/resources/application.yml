@@ -20,3 +20,6 @@ spring:
 mock:
   order-collector:
     url: http://localhost:8080/mock/order-events
+
+jwt:
+  expiration: 3600000 # 1시간(ms)

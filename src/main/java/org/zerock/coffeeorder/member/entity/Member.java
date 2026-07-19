@@ -27,4 +27,15 @@ public class Member extends BaseEntity {
 
     @Column(nullable = false, length = 100, unique = true)
     private String email;
+
+    @Column(nullable = false, length = 100)
+    private String password;
+
+    public static Member create(String name, String email, String encodedPassword) {
+        Member member = new Member();
+        member.name = name;
+        member.email = email;
+        member.password = encodedPassword;
+        return member;
+    }
 }
