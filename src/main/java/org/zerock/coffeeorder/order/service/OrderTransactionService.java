@@ -45,8 +45,8 @@ class OrderTransactionService {
 	private final ObjectMapper objectMapper;
 
 	@Transactional
-	OrderResponse placeOrder(OrderRequest request) {
-		Member member = memberService.findByIdOrThrow(request.memberId());
+	OrderResponse placeOrder(Long memberId, OrderRequest request) {
+		Member member = memberService.findByIdOrThrow(memberId);
 		List<NormalizedOrderItem> items = validateAndNormalizeItems(request.items());
 
 		long totalPriceLong = 0;

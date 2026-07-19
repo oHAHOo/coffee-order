@@ -1,4 +1,6 @@
 package org.zerock.coffeeorder.point.dto;
 
-public record PointChargeRequest(Long memberId, Long amount) {
+import jakarta.validation.constraints.NotNull;
+
+public record PointChargeRequest(@NotNull Long amount) {
 }
