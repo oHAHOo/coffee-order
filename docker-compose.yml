@@ -96,6 +96,18 @@ services:
       - kafka-net
 
   # --------------------------
+  # Redis (Redisson 분산락 + 인기 메뉴 ZSET)
+  # --------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+
+  # --------------------------
   # Kafka UI
   # --------------------------
   kafka-ui:
@@ -119,6 +131,7 @@ volumes:
   kafka1_data:
   kafka2_data:
   kafka3_data:
+  redis_data:
 
 networks:
   kafka-net:
